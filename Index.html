@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Relatório de Indicadores - CSV</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dayjs@1/dayjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dayjs@1/plugin/customParseFormat.js"></script>
+</head>
+<body class="font-sans min-h-screen bg-white text-gray-800">
+  <div class="max-w-7xl mx-auto p-6 space-y-6" id="dashboard">
+    <header class="text-center">
+      <h1 class="text-3xl font-bold">📊 Dashboard de Indicadores</h1>
+      <p class="text-gray-600 mt-1">Carregue o arquivo <strong>.csv</strong> para visualizar</p>
+      <p id="dataReferencia" class="text-gray-600 mt-1"></p>
+    </header>
+
+    <section class="bg-gray-100 shadow rounded-2xl p-6 text-center flex flex-col items-center gap-4" id="controles">
+      <input type="file" id="fileInput" accept=".csv" class="block mx-auto text-sm text-gray-700"/>
+      <button onclick="exportarPDF()" class="px-4 py-2 bg-blue-600 text-white rounded-lg shadow hover:bg-blue-500 transition">
+        📑 Exportar PDF
+      </button>
+    </section>
+
+    <!-- Gráficos + Listas -->
+    <section class="grid lg:grid-cols-2 gap-6">
+      <div class="bg-gray-100 shadow rounded-2xl p-6">
+        <h2 class="text-lg font-semibold mb-4">👥 Tickets por Cliente</h2>
+        <canvas id="clientesChart" height="200"></canvas>
+        <ul id="clientesResumo" class="list-disc pl-6 mt-4 text-gray-700"></ul>
+      </div>
+
+      <div class="bg-gray-100 shadow rounded-2xl p-6">
+        <h2 class="text-lg font-semibold mb-4">👨‍💻 Tickets por Agente</h2>
+        <canvas id="agentesChart" height="200"></canvas>
+        <ul id="agentesResumo" class="list-disc pl-6 mt-4 text-gray-700"></ul>
+      </div>
+
+      <div class="bg-gray-100 shadow rounded-2xl p-6 lg:col-span-2">
+        <h2 class="text-lg font-semibold mb-4">📌 Tickets por Status</h2>
+        <canvas id="statusChart" height="200"></canvas>
+        <ul id="statusResumo" class="list-disc pl-6 mt-4 text-gray-700"></ul>
+      </div>
+    </section>
+
+    <!-- Resumo Final -->
+    <section class="bg-gray-100 shadow rounded-2xl p-6">
+      <h2 class="text-lg font-semibold mb-2">📌 Resumo Consolidado</h2>
+      <p class="font-medium">Total de Chamados: <span id="total" class="text-blue-600">0</span></p>
+
+      <h3 class="mt-4 font-semibold">⏳ Tempo dos Tickets</h3>
+      <ul id="tempoTickets" class="list-disc pl-6 mt-2 text-gray-700"></ul>
+    </section>
+  </div>
+
+  <script>
+    dayjs.extend(dayjs_plugin_customParseFormat);
+
+    const fileInput = document.getElementById("fileInput");
+    const totalEl = document.getElementById("total");
+    const dataReferenciaEl = document.getElementById("dataReferencia");
+
+    const clientesResumoEl = document.getElementById("clientesResumo");
+    const agentesResumoEl = document.getElementById("agentesResumo");
+    const statusResumoEl = document.getElementById("statusResumo");
+    const tempoTicketsEl = document.getElementById("tempoTickets");
+
+    let clientesChart, agentesChart, statusChart;
+
+    function pick(row, keys) {
+      for (const k of keys) {
+        if (row[k] != null && String(row[k]).trim() !== "") return row[k];
+      }
+      return null;
+    }
+
+    function parseDateFromCSV(value) {
+      if (!value) return null;
+      const s = String(value).trim();
+      const formats = [
+        "DD/MM/YYYY HH:mm:ss","DD/MM/YYYY HH:mm","DD/MM/YYYY",
+        "DD-MM-YYYY HH:mm:ss","DD-MM-YYYY HH:mm","DD-MM-YYYY",
+        "YYYY-MM-DD HH:mm:ss","YYYY-MM-DD HH:mm","YYYY-MM-DD",
+        "YYYY-MM-DDTHH:mm:ssZ","YYYY-MM-DDTHH:mm:ss.SSSZ"
+      ];
+      for (const f of formats) {
+        const d = dayjs(s, f, true);
+        if (d.isValid()) return d.toDate();
+      }
+      const d2 = new Date(s);
+      return isNaN(d2) ? null : d2;
+    }
+
+    fileInput.addEventListener("change", function(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      const momentoUpload = new Date();
+      dataReferenciaEl.textContent = "📅 Upload em: " + momentoUpload.toLocaleString("pt-BR");
+
+      Papa.parse(file, {
+        header: true,
+        skipEmptyLines: true,
+        complete: function(results) {
+          atualizarRelatorio(results.data, momentoUpload);
+        }
+      });
+    });
+
+    function atualizarRelatorio(dados, momentoUpload) {
+      const totalTickets = dados.length;
+      totalEl.textContent = totalTickets;
+
+      const clientes = {}, agentes = {}, status = {};
+      const linhasTempo = [];
+
+      dados.forEach(row => {
+        const cliente = pick(row, ["Associated Company","Empresa","Cliente","Company"]) || "Não informado";
+        const agente  = pick(row, ["Proprietário do ticket","Proprietario do ticket","Owner","Assignee"]) || "Não informado";
+        const st      = pick(row, ["Status do ticket","Status do Ticket","Status"]) || "Não informado";
+        clientes[cliente] = (clientes[cliente] || 0) + 1;
+        agentes[agente]   = (agentes[agente]   || 0) + 1;
+        status[st]        = (status[st]        || 0) + 1;
+
+        const nome = pick(row, ["Nome do ticket","Assunto do ticket","Assunto","Subject","Ticket"]) || "Sem título";
+        const criadoStr = pick(row, ["Data de criação","Data de criacao","Created At","Create Date","Date Created"]);
+        const criado = parseDateFromCSV(criadoStr);
+        if (!criado) {
+          linhasTempo.push(`${nome} - Data inválida`);
+        } else {
+          let ms = momentoUpload - criado;
+          if (ms < 0) ms = 0;
+          const dias = Math.floor(ms / 86400000);
+          const horas = Math.floor((ms % 86400000) / 3600000);
+          linhasTempo.push(`${nome} - aberto há ${dias} ${dias === 1 ? "dia" : "dias"} e ${horas} ${horas === 1 ? "hora" : "horas"}`);
+        }
+      });
+
+      clientesResumoEl.innerHTML = "";
+      Object.entries(clientes).forEach(([k,v]) => clientesResumoEl.innerHTML += `<li>${k}: ${v}</li>`);
+
+      agentesResumoEl.innerHTML = "";
+      Object.entries(agentes).forEach(([k,v]) => agentesResumoEl.innerHTML += `<li>${k}: ${v}</li>`);
+
+      statusResumoEl.innerHTML = "";
+      Object.entries(status).forEach(([k,v]) => statusResumoEl.innerHTML += `<li>${k}: ${v}</li>`);
+
+      tempoTicketsEl.innerHTML = "";
+      linhasTempo.forEach(txt => tempoTicketsEl.innerHTML += `<li>${txt}</li>`);
+
+      if (clientesChart) clientesChart.destroy();
+      if (agentesChart) agentesChart.destroy();
+      if (statusChart) statusChart.destroy();
+
+      const barOptions = {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: "#374151" } },
+          y: {
+            beginAtZero: true,
+            ticks: {
+              color: "#374151",
+              stepSize: 1,
+              callback: v => Number.isInteger(v) ? v : null
+            }
+          }
+        }
+      };
+
+      clientesChart = new Chart(document.getElementById("clientesChart"), {
+        type: "bar",
+        data: { labels: Object.keys(clientes), datasets: [{ label: "Tickets", data: Object.values(clientes), backgroundColor: "#3b82f6" }] },
+        options: barOptions
+      });
+
+      agentesChart = new Chart(document.getElementById("agentesChart"), {
+        type: "bar",
+        data: { labels: Object.keys(agentes), datasets: [{ label: "Tickets", data: Object.values(agentes), backgroundColor: "#10b981" }] },
+        options: barOptions
+      });
+
+      statusChart = new Chart(document.getElementById("statusChart"), {
+        type: "bar",
+        data: { labels: Object.keys(status), datasets: [{ label: "Tickets", data: Object.values(status), backgroundColor: "#f59e0b" }] },
+        options: barOptions
+      });
+    }
+
+    async function exportarPDF() {
+      const { jsPDF } = window.jspdf;
+      const dashboard = document.getElementById("dashboard");
+
+      const canvas = await html2canvas(dashboard, { scale: 2 });
+      const imgData = canvas.toDataURL("image/png");
+
+      const pdf = new jsPDF("p", "mm", "a4");
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+
+      const imgProps = pdf.getImageProperties(imgData);
+      const imgHeight = (imgProps.height * pageWidth) / imgProps.width;
+
+      let heightLeft = imgHeight;
+      let position = 0;
+
+      pdf.addImage(imgData, "PNG", 0, position, pageWidth, imgHeight);
+      heightLeft -= pageHeight;
+
+      while (heightLeft > 0) {
+        position = heightLeft - imgHeight;
+        pdf.addPage();
+        pdf.addImage(imgData, "PNG", 0, position, pageWidth, imgHeight);
+        heightLeft -= pageHeight;
+      }
+
+      pdf.save("Relatorio_Indicadores.pdf");
+    }
+  </script>
+</body>
+</html>
